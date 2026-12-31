@@ -12,6 +12,9 @@ import zlib from 'node:zlib';
 export const VIN = 'WVWZZZE1ZMP012345';
 const CLIENT = '9b58543e-1c15-4193-91d5-8a14145bebb0@apps_vw-dilab_com';
 const IDENTITY = 'https://identity.vwgroup.io';
+// The identity provider some brands moved to, with the newer sign-in page.
+const GROUP_IDENTITY = 'https://group.identity.vwgroup.io';
+const IDENTITY_ORIGINS = new Set([IDENTITY, GROUP_IDENTITY]);
 const PORTAL = 'https://eu-data-act.vwgroup-datahub.com';
 // The host Volkswagen left in November 2026: it 301s everything to the new one.
 const LEGACY_PORTAL = 'https://eu-data-act.drivesomethinggreater.com';
@@ -115,6 +118,12 @@ export function createFakeVolkswagen({
   relationImage,
   legacyLanding = false,
   signInHost = IDENTITY,
+  // The newer single-form sign-in (`/u/login`) instead of the classic one.
+  singleForm = false,
+  // How many marketing consent pages the newer sign-in chains, and whether it
+  // shows a terms page the user must accept in a browser.
+  marketingChain = 0,
+  termsToAccept = false,
   datasets = [
     {
       name: 'request_20261017T0800.zip',
@@ -138,6 +147,10 @@ export function createFakeVolkswagen({
     relationImage,
     legacyLanding,
     signInHost,
+    singleForm,
+    marketingChain,
+    termsToAccept,
+    marketingDeclined: [],
     listMovedTo: undefined,
     portalStarts: 0,
     requests: [],
@@ -171,7 +184,10 @@ export function createFakeVolkswagen({
     const signin = `/signin-service/v1/${CLIENT}`;
 
     // --- Identity provider -------------------------------------------------
-    if (url.origin === IDENTITY && url.pathname === '/oidc/v1/authorize') {
+    if (
+      IDENTITY_ORIGINS.has(url.origin) &&
+      (url.pathname === '/oidc/v1/authorize' || url.pathname === '/authorize')
+    ) {
       if (url.searchParams.get('client_id') !== CLIENT) {
         return reply(403, { body: 'tenant misconfiguration' });
       }
@@ -179,8 +195,79 @@ export function createFakeVolkswagen({
         return reply(400);
       }
       pendingPortalState = url.searchParams.get('state');
+      if (vw.singleForm) {
+        return redirect('/u/login?state=auth0-state', ['auth0=idp-session; Path=/; HttpOnly']);
+      }
       return redirect(`${signin}?relayState=relay-1`, ['SESSION=idp-session; Path=/; HttpOnly']);
     }
+    // --- Newer sign-in (Auth0 universal login) ---------------------------
+    if (IDENTITY_ORIGINS.has(url.origin) && url.pathname === '/u/login') {
+      requireCookie(cookies, 'auth0=idp-session');
+      if (method === 'GET') {
+        // No action attribute: the browser posts to the page URL.
+        return reply(200, {
+          body: `<html><form method="POST"><input type="hidden" name="state" value="auth0-state"><input name="username"><input name="password" type="password"><button>Continue</button></form></html>`,
+        });
+      }
+      if (url.searchParams.get('state') !== 'auth0-state' || form.get('state') !== 'auth0-state') {
+        return reply(400, { body: '<html>Invalid state</html>' });
+      }
+      if (form.get('username') !== vw.email || form.get('password') !== vw.password) {
+        return reply(400, { body: '<html>Wrong email or password</html>' });
+      }
+      return redirect('/authorize/resume?state=auth0-state');
+    }
+    if (IDENTITY_ORIGINS.has(url.origin) && url.pathname === '/authorize/resume') {
+      if (vw.termsToAccept) return redirect('/v2/login/ui/terms-and-conditions?state=auth0-state');
+      if (vw.marketingChain > 0)
+        return redirect('/v2/login/ui/marketing-consent?state=auth0-state');
+      return redirect(`${PORTAL}/login?code=auth-code&state=${pendingPortalState}`);
+    }
+    if (IDENTITY_ORIGINS.has(url.origin) && url.pathname.startsWith('/v2/login/ui/terms')) {
+      if (method !== 'GET') throw new Error('legal terms must never be accepted for the user');
+      return reply(200, {
+        body: `<html><script>window._IDK = {"Data":{"state":"auth0-state","relayStateToken":"relay","countryOfResidence":"FR"}};</script></html>`,
+      });
+    }
+    const marketingPage = (n) => {
+      const data = {
+        channels: [
+          { channelId: '1', channelType: 'BOUND_TO_BASIC_AGREEMENT' },
+          { channelId: '2', channelType: 'OPTIONAL_MARKETING' },
+        ],
+        state: 'auth0-state',
+        relayStateToken: 'relay',
+        mdKey: `md-${n}`,
+        mdLanguage: 'fr',
+      };
+      return reply(200, {
+        body: `<html><script>window._IDK = {"Data":${JSON.stringify(data)}};</script></html>`,
+      });
+    };
+    if (IDENTITY_ORIGINS.has(url.origin) && url.pathname === '/v2/login/ui/marketing-consent') {
+      return marketingPage(vw.marketingDeclined.length + 1);
+    }
+    if (
+      IDENTITY_ORIGINS.has(url.origin) &&
+      url.pathname === '/v2/login/ui/marketing-consent/skip'
+    ) {
+      const expected = `md-${vw.marketingDeclined.length + 1}`;
+      if (
+        form.get('mdKey') !== expected ||
+        form.get('state') !== 'auth0-state' ||
+        form.get('channel1') !== 'true' ||
+        form.get('channel2') !== 'not_used'
+      ) {
+        return reply(500, { body: '<html>Bad skip</html>' });
+      }
+      vw.marketingDeclined.push(expected);
+      // A chain: the next consent page, until the last, then on to the portal.
+      if (vw.marketingDeclined.length < vw.marketingChain) {
+        return marketingPage(vw.marketingDeclined.length + 1);
+      }
+      return redirect(`${PORTAL}/login?code=auth-code&state=${pendingPortalState}`);
+    }
+
     if (url.origin === IDENTITY && url.pathname === signin) {
       requireCookie(cookies, 'SESSION=idp-session');
       return reply(200, {

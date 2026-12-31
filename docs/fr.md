@@ -121,8 +121,12 @@ l'ajoutant dans Gladys (à défaut, son surnom dans l'application Volkswagen).
   l'intégration attend 15 minutes avant de réessayer, pour ne pas faire
   bloquer le compte.
 - **« Connectez-vous une fois au portail EU Data Act… »** — le portail n'a
-  jamais été ouvert avec ce compte, ou il attend que vous acceptiez ses
-  conditions : faites l'étape 1.
+  jamais été ouvert avec ce compte, ou Volkswagen attend que vous acceptiez
+  de nouvelles conditions (pays de résidence, conditions d'utilisation,
+  partage des données). L'intégration ne les accepte jamais à votre place :
+  connectez-vous une fois au portail dans un navigateur, acceptez-les, puis
+  enregistrez à nouveau la configuration. Les consentements marketing, eux,
+  sont refusés automatiquement (« Pas maintenant »).
 - **« Aucune donnée n'arrive encore : activez la demande de données
   continue… »** — l'étape 1 n'est pas terminée (points 3 à 8).
 - **Valeurs figées** — la voiture dort et le portail ne reçoit que des

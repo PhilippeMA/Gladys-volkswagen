@@ -10,6 +10,14 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+### Fixed
+
+- "Volkswagen moved this account to its new sign-in page, not supported yet":
+  the newer single-form sign-in page Volkswagen is moving accounts to is now
+  supported. Its optional marketing consents are declined ("Not now"); a
+  country, terms or data-consent page is never accepted for the user, who is
+  asked to accept it once in a browser.
+
 ## [1.3.1] - 2026-12-31
 
 ### Fixed

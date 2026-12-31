@@ -8,6 +8,8 @@ import {
   login,
   marketingConsentCallback,
   parseForm,
+  marketingSkipForm,
+  parseIdkData,
   parseTemplateModel,
   portalAuthorizeUrl,
 } from '../src/vw/auth.js';
@@ -184,4 +186,66 @@ test('signs in on the new portal host, even when the landing passes by the old o
     true,
   );
   assert.equal(isPortalLandingPage('https://eu-data-act.example.org/de/en/user.html'), false);
+});
+
+for (const signInHost of ['https://identity.vwgroup.io', 'https://group.identity.vwgroup.io']) {
+  test(`signs in through the newer single-form page on ${new URL(signInHost).host}`, async () => {
+    const vw = createFakeVolkswagen({ singleForm: true, signInHost });
+    const session = await login({ ...credentials, fetch: vw.fetch });
+    assert.equal(session.jar.value('access_token', PORTAL_API), 'session-1');
+    const submission = vw.requests.find((r) => r.method === 'POST');
+    assert.equal(submission.host, new URL(signInHost).host, 'the password stays on that host');
+    assert.equal(submission.path, '/u/login?state=auth0-state');
+  });
+}
+
+test('a wrong password on the single-form page is an account error', async () => {
+  const vw = createFakeVolkswagen({ singleForm: true });
+  await assert.rejects(
+    login({ ...credentials, password: 'wrong', fetch: vw.fetch }),
+    (err) => err instanceof VwAuthError && /password/.test(err.userMessage.en),
+  );
+  assert.equal(vw.logins, 0);
+});
+
+test('the chained marketing consents are declined, page by page', async () => {
+  const vw = createFakeVolkswagen({ singleForm: true, marketingChain: 3 });
+  const session = await login({ ...credentials, fetch: vw.fetch });
+  assert.equal(session.jar.value('access_token', PORTAL_API), 'session-1');
+  // The fake refuses a skip that would opt into the optional channel.
+  assert.deepEqual(vw.marketingDeclined, ['md-1', 'md-2', 'md-3']);
+});
+
+test('a terms page is left to the user, never accepted for them', async () => {
+  const vw = createFakeVolkswagen({ singleForm: true, termsToAccept: true });
+  await assert.rejects(
+    login({ ...credentials, fetch: vw.fetch }),
+    (err) => err instanceof VwAuthError && /browser/.test(err.userMessage.en),
+  );
+  assert.equal(vw.logins, 0);
+});
+
+test('the "Not now" answer keeps the status quo and declines everything else', () => {
+  assert.deepEqual(
+    marketingSkipForm({
+      channels: [
+        { channelId: '1', channelType: 'BOUND_TO_BASIC_AGREEMENT' },
+        { channelId: '2', channelType: 'NOT_USED' },
+        { channelId: '3', channelType: 'SOMETHING_NEW' },
+        { channelType: 'BOUND_TO_BASIC_AGREEMENT' },
+      ],
+      state: 's',
+      relayStateToken: 'r',
+      mdKey: 'm',
+    }),
+    {
+      channel1: 'true',
+      channel2: 'not_used',
+      channel3: 'not_used',
+      state: 's',
+      relayState: 'r',
+      mdKey: 'm',
+    },
+  );
+  assert.deepEqual(parseIdkData('<script>window._IDK = {"Data":{"a":"}"}};</script>'), { a: '}' });
 });

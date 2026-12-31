@@ -111,8 +111,11 @@ nickname in the Volkswagen app).
   by signing in to the portal in a browser. After a refusal, the integration
   waits 15 minutes before trying again, so the account does not get locked.
 - **"Sign in once to the Volkswagen EU Data Act portal…"** — the portal was
-  never opened with this account, or it waits for you to accept its terms:
-  do step 1.
+  never opened with this account, or Volkswagen waits for you to accept new
+  terms (country of residence, terms of use, data sharing). The integration
+  never accepts them for you: sign in once to the portal in a browser, accept
+  them, then save the configuration again. Marketing consents are declined
+  automatically ("Not now").
 - **"No data reaches Gladys yet: enable the continuous data request…"** —
   step 1 is not finished (points 3 to 8).
 - **Values stuck** — the car is asleep and the portal only receives empty

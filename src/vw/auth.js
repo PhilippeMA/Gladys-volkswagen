@@ -149,7 +149,25 @@ export function parseForm(html, formId) {
  * brace matching: it holds nested objects.
  */
 export function parseTemplateModel(html) {
-  const index = html.indexOf('templateModel');
+  const model = jsonObjectAfter(html, 'templateModel');
+  if (!model) {
+    return undefined;
+  }
+  const csrf = html.match(/csrf_token\s*[:=]\s*['"]([^'"]+)['"]/);
+  return { model, csrf: csrf ? csrf[1] : undefined };
+}
+
+/**
+ * The newer sign-in pages (`/u/login`, `/v2/login/ui/...`) are scripts: their
+ * form state lives in `window._IDK = { Data: {...} }`. Resolves that Data.
+ */
+export function parseIdkData(html) {
+  return jsonObjectAfter(html, 'window._IDK')?.Data;
+}
+
+/** The JSON object that follows `marker` in a page, read by brace matching. */
+function jsonObjectAfter(html, marker) {
+  const index = html.indexOf(marker);
   const start = index < 0 ? -1 : html.indexOf('{', index);
   if (start < 0) {
     return undefined;
@@ -169,9 +187,7 @@ export function parseTemplateModel(html) {
       depth -= 1;
       if (depth === 0) {
         try {
-          const model = JSON.parse(html.slice(start, i + 1));
-          const csrf = html.match(/csrf_token\s*[:=]\s*['"]([^'"]+)['"]/);
-          return { model, csrf: csrf ? csrf[1] : undefined };
+          return JSON.parse(html.slice(start, i + 1));
         } catch {
           return undefined;
         }
@@ -221,6 +237,39 @@ export function marketingConsentCallback(url) {
   }
   target.search = target.searchParams.toString();
   return target.toString();
+}
+
+/** The marketing consent page of the newer sign-in (one page per consent). */
+function isMarketingConsentPage(url) {
+  const page = new URL(url);
+  return (
+    IDENTITY_HOSTS.has(page.host) && /^\/v2\/login\/ui\/marketing-consent\b/.test(page.pathname)
+  );
+}
+
+/**
+ * The "Not now" answer of a marketing consent page, from its _IDK data: the
+ * channels bound to the basic agreement keep their status quo, every other
+ * channel is declined. Never consents to anything new (as evcc does).
+ */
+export function marketingSkipForm(data) {
+  const form = {};
+  for (const channel of Array.isArray(data?.channels) ? data.channels : []) {
+    if (channel?.channelId) {
+      form[`channel${channel.channelId}`] =
+        channel.channelType === 'BOUND_TO_BASIC_AGREEMENT' ? 'true' : 'not_used';
+    }
+  }
+  const fields = {
+    state: data?.state,
+    relayState: data?.relayStateToken,
+    mdKey: data?.mdKey,
+    mdLanguage: data?.mdLanguage,
+  };
+  for (const [key, value] of Object.entries(fields)) {
+    if (value) form[key] = value;
+  }
+  return form;
 }
 
 /** The account-side reason of a sign-in that ended back on the identity pages. */
@@ -295,20 +344,39 @@ export async function login({ email, password, fetch: fetchImpl = httpsFetch, lo
   // the end the cookies it set at the start.
   const authorize = await portalAuthorizeUrl(web);
   const first = await web.request('GET', authorize, { headers: { referer: PORTAL_LOGIN_PAGE } });
-  const emailPage = await web.follow(authorize, first);
-  if (/^\/u\/login\b/.test(new URL(emailPage.url).pathname)) {
-    // The single-form sign-in Volkswagen moved CUPRA and SEAT to: not the
-    // one of Volkswagen passenger cars yet, and not supported here.
-    throw new Error('Volkswagen moved this account to its new sign-in page, not supported yet');
-  }
-  if (emailPage.response.status !== 200) {
+  const signInPage = await web.follow(authorize, first);
+  if (signInPage.response.status !== 200) {
     throw new Error(
-      `Volkswagen sign-in page unavailable (HTTP ${emailPage.response.status}, ${hostOf(emailPage.url)})`,
+      `Volkswagen sign-in page unavailable (HTTP ${signInPage.response.status}, ${hostOf(signInPage.url)})`,
     );
   }
-  const emailHtml = await emailPage.response.text();
-  const emailForm = parseForm(emailHtml, 'emailPasswordForm') ?? parseForm(emailHtml);
-  const emailTemplate = parseTemplateModel(emailHtml);
+  const signInHtml = await signInPage.response.text();
+
+  // 2. The credentials, on whichever sign-in page Volkswagen serves the
+  // account: the classic two steps (email, then password), or the newer
+  // single form (`/u/login`) it is moving accounts to.
+  const afterPassword = /^\/u\/login\b/.test(new URL(signInPage.url).pathname)
+    ? await singleFormSignIn(web, signInPage.url, signInHtml, { email, password })
+    : await classicSignIn(web, signInPage.url, signInHtml, { email, password });
+
+  // 3. The redirects lead back to the portal, which sets the session cookies.
+  // Stop before its landing page; decline the optional marketing consents.
+  await reachPortal(web, afterPassword);
+  // The cookie must be valid on the new host: every API call goes there.
+  if (!web.jar.value('access_token', `${PORTAL_URL}/proxy_api/`)) {
+    throw new VwAuthError('no portal session', MESSAGES.portalConsent);
+  }
+  logger?.info('Signed in to the Volkswagen EU Data Act portal');
+  return web;
+}
+
+/**
+ * The classic sign-in: the email form, then the password page. Resolves
+ * `{ url, response }` of the password submission.
+ */
+async function classicSignIn(web, pageUrl, html, { email, password }) {
+  const emailForm = parseForm(html, 'emailPasswordForm') ?? parseForm(html);
+  const emailTemplate = parseTemplateModel(html);
   const emailFields = {
     ...(emailForm?.data ?? {}),
     ...pick(emailTemplate?.model, ['hmac', 'relayState']),
@@ -320,11 +388,10 @@ export async function login({ email, password, fetch: fetchImpl = httpsFetch, lo
     throw new Error('Volkswagen sign-in page not recognized (the layout may have changed)');
   }
 
-  // 2. The email, then the password page.
-  const identifierUrl = new URL(emailForm.action, emailPage.url).toString();
+  const identifierUrl = new URL(emailForm.action, pageUrl).toString();
   const afterEmail = await web.request('POST', identifierUrl, {
     form: { ...emailFields, email },
-    headers: { referer: emailPage.url },
+    headers: { referer: pageUrl },
   });
   const passwordPage = await web.follow(identifierUrl, afterEmail);
   const passwordHtml = await passwordPage.response.text();
@@ -348,11 +415,7 @@ export async function login({ email, password, fetch: fetchImpl = httpsFetch, lo
           passwordForm?.action ?? passwordPage.url.split('?')[0],
           passwordPage.url,
         ).toString();
-
-  // 3. The password; the redirects lead back to the portal, which sets the
-  // session cookies. Stop before its landing page, skip the optional
-  // marketing consent through its own callback.
-  const afterPassword = await web.request('POST', authenticateUrl, {
+  const response = await web.request('POST', authenticateUrl, {
     form: {
       _csrf: template.csrf ?? passwordForm?.data?._csrf ?? '',
       relayState: model.relayState,
@@ -362,25 +425,81 @@ export async function login({ email, password, fetch: fetchImpl = httpsFetch, lo
     },
     headers: { referer: passwordPage.url },
   });
-  const landing = await web.follow(authenticateUrl, afterPassword, {
-    stopBefore: isPortalLandingPage,
-    rewrite: (next) => marketingConsentCallback(next) ?? next,
-  });
+  return { url: authenticateUrl, response };
+}
 
-  const end = new URL(landing.stoppedAt ?? landing.url);
-  if (!isPortalUrl(end)) {
+/**
+ * The newer single-form sign-in (`/u/login`): email, password and the page's
+ * `state` in one submission, to the identity host serving the page only.
+ * Resolves `{ url, response }` of that submission.
+ */
+async function singleFormSignIn(web, pageUrl, html, { email, password }) {
+  const page = new URL(pageUrl);
+  if (page.protocol !== 'https:' || !IDENTITY_HOSTS.has(page.host)) {
+    throw new Error(`Unexpected Volkswagen sign-in host (${page.host})`);
+  }
+  const state = parseForm(html)?.data?.state || parseIdkData(html)?.state;
+  if (!state) {
+    throw new Error('Volkswagen sign-in page not recognized (the layout may have changed)');
+  }
+  const url = `https://${page.host}/u/login?state=${encodeURIComponent(state)}`;
+  const response = await web.request('POST', url, {
+    form: { state, username: email, password },
+    headers: { referer: pageUrl },
+  });
+  // Wrong credentials: the page is served again, with an error status.
+  if (response.status === 400 || response.status === 401 || response.status === 403) {
+    throw new VwAuthError(`sign-in refused (HTTP ${response.status})`, MESSAGES.badCredentials);
+  }
+  if (response.status === 429) {
+    throw new VwAuthError('throttled', MESSAGES.throttled);
+  }
+  if (response.status < 300 || response.status >= 400) {
+    throw new Error(`Volkswagen sign-in answered HTTP ${response.status}`);
+  }
+  return { url, response };
+}
+
+/**
+ * Follow the redirects after the password back to the portal, stopping
+ * before its landing page. The classic marketing consent is skipped through
+ * its callback; the newer one (a chain of pages, one per consent) is
+ * declined page by page. Any other page (country, terms, data consent) is a
+ * legal step left to the user, in a browser: reported, never accepted here.
+ */
+async function reachPortal(web, { url, response }) {
+  const follow = (from, first) =>
+    web.follow(from, first, {
+      stopBefore: isPortalLandingPage,
+      rewrite: (next) => marketingConsentCallback(next) ?? next,
+    });
+  let landing = await follow(url, response);
+  const declined = new Set();
+  for (;;) {
     const html = landing.stoppedAt ? '' : await landing.response.text();
-    throw failureFrom(end.toString(), html);
+    const end = new URL(landing.stoppedAt ?? landing.url);
+    if (isPortalUrl(end)) {
+      if (!landing.stoppedAt && landing.response.status >= 400) {
+        throw new Error(
+          `The Volkswagen portal refused the sign-in (HTTP ${landing.response.status})`,
+        );
+      }
+      return;
+    }
+    const data = isMarketingConsentPage(end) ? parseIdkData(html) : undefined;
+    const pageKey = data ? `${data.mdKey ?? ''}` : undefined;
+    if (!data || declined.has(pageKey) || declined.size >= 10) {
+      throw failureFrom(end.toString(), html);
+    }
+    declined.add(pageKey);
+    // Absolute path: in a chain, the current page already is .../skip.
+    const skipUrl = new URL('/v2/login/ui/marketing-consent/skip', end).toString();
+    const answer = await web.request('POST', skipUrl, {
+      form: marketingSkipForm(data),
+      headers: { referer: end.toString() },
+    });
+    landing = await follow(skipUrl, answer);
   }
-  if (!landing.stoppedAt && landing.response.status >= 400) {
-    throw new Error(`The Volkswagen portal refused the sign-in (HTTP ${landing.response.status})`);
-  }
-  // The cookie must be valid on the new host: every API call goes there.
-  if (!web.jar.value('access_token', `${PORTAL_URL}/proxy_api/`)) {
-    throw new VwAuthError('no portal session', MESSAGES.portalConsent);
-  }
-  logger?.info('Signed in to the Volkswagen EU Data Act portal');
-  return web;
 }
 
 function pick(object, keys) {

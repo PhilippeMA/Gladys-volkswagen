@@ -66,11 +66,13 @@ User documentation: [English](docs/en.md) · [Français](docs/fr.md).
 2. **Sign-in** ([`src/vw/auth.js`](src/vw/auth.js)): the portal starts it
    (`/services/redirect/authentication`), sets the cookies its callback checks
    and hands over its OpenID authorization URL, checked to lead to a Volkswagen
-   identity provider. That authorization serves the email form, then the
-   password page; the redirects lead back to the portal, whose
-   callback sets the session cookies (`access_token`). The flow stops before
-   the portal's landing page, and skips the optional marketing consent through
-   its own callback. Every redirect is followed by hand with a cookie jar,
+   identity provider. That authorization serves the classic sign-in (email,
+   then password) or the newer single form (`/u/login`) Volkswagen is moving
+   accounts to; the redirects lead back to the portal, whose callback sets
+   the session cookies (`access_token`). The flow stops before the portal's
+   landing page and declines the optional marketing consents ("Not now");
+   country, terms and data-consent pages are legal steps left to the user in
+   a browser, never accepted by the integration. Every redirect is followed by hand with a cookie jar,
    without any dependency.
 3. **Session** ([`src/vw/client.js`](src/vw/client.js)): the session is the
    cookie jar, kept in memory. A 401/403 (or the portal's HTML error page)
