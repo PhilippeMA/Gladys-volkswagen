@@ -10,6 +10,11 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+### Changed
+
+- Declared `transports: ["cloud"]` (the EU Data Act portal of Volkswagen): the
+  Cloud filter of the Gladys catalog now finds the integration.
+
 ## [1.3.2] - 2026-12-31
 
 ### Fixed
