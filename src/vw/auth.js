@@ -8,18 +8,21 @@
 // car, delivered every 15 minutes, with the same account as the Volkswagen
 // app. This flow follows the open-source ioBroker.vw-connect and evcc
 // clients:
-//   1. the OpenID authorization of the portal's own client on
-//      identity.vwgroup.io serves the email form, then the password page;
-//   2. after the password, the redirects go back to the portal, whose
+//   1. the portal starts the sign-in: it sets the cookies its callback checks
+//      at the end, and hands over the OpenID authorization URL of its own
+//      client (since December 2026, a sign-in started anywhere else comes
+//      back without a session);
+//   2. that authorization on identity.vwgroup.io serves the email form, then
+//      the password page;
+//   3. after the password, the redirects go back to the portal, whose
 //      callback sets the session cookies (`access_token` among them);
-//   3. the flow stops before the portal's landing page, which is not needed.
+//   4. the flow stops before the portal's landing page, which is not needed.
 // The session IS the cookie jar: the API calls carry its cookies.
 //
 // Every URL, client id and header lives here and in src/vw/client.js, so a
 // change on Volkswagen's side is fixed in one place.
 // -----------------------------------------------------------------------------
 
-import { randomBytes } from 'node:crypto';
 import { WebSession, hostOf } from './http.js';
 import { httpsFetch } from './transport.js';
 
@@ -36,12 +39,13 @@ export const IDENTITY_URL = 'https://identity.vwgroup.io';
 // OpenID client of the portal for Volkswagen passenger cars (the ID. range).
 export const CLIENT_ID = '9b58543e-1c15-4193-91d5-8a14145bebb0@apps_vw-dilab_com';
 const BRAND = 'VOLKSWAGEN_PASSENGER_CARS';
-const AUTHORIZE_URL = `${IDENTITY_URL}/oidc/v1/authorize`;
-// Must be the new host: the authorization code is bound to it, and the old
-// host's 301 breaks the portal's code exchange.
-const REDIRECT_URI = `${PORTAL_URL}/login`;
-const SCOPE = 'openid cars profile';
-
+// Where the portal starts a sign-in; it refuses one without its own login
+// page as referer.
+const PORTAL_SIGN_IN = `${PORTAL_URL}/services/redirect/authentication`;
+const PORTAL_LOGIN_PAGE = `${PORTAL_URL}/de/en/login.html`;
+// The identity providers the portal may send the sign-in to: the classic one,
+// and the newer one some brands moved to. The password goes nowhere else.
+const IDENTITY_HOSTS = new Set(['identity.vwgroup.io', 'group.identity.vwgroup.io']);
 export const USER_AGENT = 'Gladys-Volkswagen (+https://github.com/PhilippeMA/Gladys-volkswagen)';
 
 const WEB_HEADERS = {
@@ -239,6 +243,43 @@ function failureFrom(url, html = '') {
 // --- Sign-in --------------------------------------------------------------------
 
 /**
+ * Ask the portal to start a sign-in. It sets the cookies its callback will
+ * check, then redirects to a page carrying the OpenID authorization URL to
+ * follow (`.../redirect.html?redirect=<url>`): resolves that URL, as the
+ * portal built it (its state, its nonce), once checked to lead to a
+ * Volkswagen identity provider with the portal's own client and callback.
+ */
+export async function portalAuthorizeUrl(web) {
+  const start = new URL(PORTAL_SIGN_IN);
+  start.search = new URLSearchParams({ brand: BRAND, method: 'login' }).toString();
+  const first = await web.request('GET', start.toString(), {
+    headers: { referer: PORTAL_LOGIN_PAGE },
+  });
+  const handOver = (url) => isPortalUrl(url) && new URL(url).searchParams.has('redirect');
+  const hop = await web.follow(start.toString(), first, { stopBefore: handOver });
+  const redirect = new URL(hop.stoppedAt ?? hop.url).searchParams.get('redirect');
+  if (!redirect) {
+    throw new Error(
+      `The Volkswagen portal did not start the sign-in (HTTP ${hop.response.status})`,
+    );
+  }
+  const target = new URL(redirect, PORTAL_URL);
+  if (
+    target.protocol !== 'https:' ||
+    !IDENTITY_HOSTS.has(target.host) ||
+    target.username ||
+    target.password
+  ) {
+    throw new Error(`The Volkswagen portal sent the sign-in to an unknown host (${target.host})`);
+  }
+  const callback = target.searchParams.get('redirect_uri');
+  if (target.searchParams.get('client_id') !== CLIENT_ID || !callback || !isPortalUrl(callback)) {
+    throw new Error('The Volkswagen portal sent an unexpected sign-in request');
+  }
+  return target.toString();
+}
+
+/**
  * Run the complete sign-in with the account email and password. Resolves the
  * WebSession holding the portal cookies. Throws VwAuthError when the account
  * itself is refused.
@@ -249,19 +290,17 @@ export async function login({ email, password, fetch: fetchImpl = httpsFetch, lo
   }
   const web = new WebSession({ fetch: fetchImpl, headers: WEB_HEADERS });
 
-  // 1. The OpenID authorization of the portal's client: the email page.
-  const authorize = new URL(AUTHORIZE_URL);
-  authorize.search = new URLSearchParams({
-    client_id: CLIENT_ID,
-    response_type: 'code',
-    scope: SCOPE,
-    state: `de__en__${BRAND}`,
-    redirect_uri: REDIRECT_URI,
-    prompt: 'login',
-    nonce: randomBytes(24).toString('base64url'),
-  }).toString();
-  const first = await web.request('GET', authorize.toString());
-  const emailPage = await web.follow(authorize.toString(), first);
+  // 1. The portal starts the sign-in, then its OpenID authorization serves
+  // the email page. One cookie jar for the whole flow: the portal checks at
+  // the end the cookies it set at the start.
+  const authorize = await portalAuthorizeUrl(web);
+  const first = await web.request('GET', authorize, { headers: { referer: PORTAL_LOGIN_PAGE } });
+  const emailPage = await web.follow(authorize, first);
+  if (/^\/u\/login\b/.test(new URL(emailPage.url).pathname)) {
+    // The single-form sign-in Volkswagen moved CUPRA and SEAT to: not the
+    // one of Volkswagen passenger cars yet, and not supported here.
+    throw new Error('Volkswagen moved this account to its new sign-in page, not supported yet');
+  }
   if (emailPage.response.status !== 200) {
     throw new Error(
       `Volkswagen sign-in page unavailable (HTTP ${emailPage.response.status}, ${hostOf(emailPage.url)})`,

@@ -114,6 +114,7 @@ export function createFakeVolkswagen({
   carImage = CAR_PNG,
   relationImage,
   legacyLanding = false,
+  signInHost = IDENTITY,
   datasets = [
     {
       name: 'request_20261017T0800.zip',
@@ -136,7 +137,9 @@ export function createFakeVolkswagen({
     carImage,
     relationImage,
     legacyLanding,
+    signInHost,
     listMovedTo: undefined,
+    portalStarts: 0,
     requests: [],
     logins: 0,
     validSessions: new Set(),
@@ -153,6 +156,9 @@ export function createFakeVolkswagen({
       return this.requests.filter((r) => r.path.includes(pathPart)).length;
     },
   };
+
+  // The state of the sign-in the portal started, carried through to its callback.
+  let pendingPortalState;
 
   async function handle(url, init) {
     const method = init.method ?? 'GET';
@@ -172,6 +178,7 @@ export function createFakeVolkswagen({
       if (url.searchParams.get('redirect_uri') !== `${PORTAL}/login`) {
         return reply(400);
       }
+      pendingPortalState = url.searchParams.get('state');
       return redirect(`${signin}?relayState=relay-1`, ['SESSION=idp-session; Path=/; HttpOnly']);
     }
     if (url.origin === IDENTITY && url.pathname === signin) {
@@ -231,7 +238,7 @@ export function createFakeVolkswagen({
           `${IDENTITY}/signin-service/v1/consent/marketing/user-1?callback=${encodeURIComponent(callback)}`,
         );
       }
-      return redirect(`${PORTAL}/login?code=auth-code&state=de__en__VOLKSWAGEN_PASSENGER_CARS`);
+      return redirect(`${PORTAL}/login?code=auth-code&state=${pendingPortalState}`);
     }
     if (url.origin === IDENTITY && url.pathname.includes('/consent/marketing/')) {
       throw new Error('the optional marketing consent page must be skipped, not fetched');
@@ -240,20 +247,58 @@ export function createFakeVolkswagen({
       return reply(200, { body: '<html>Allow Gladys to use your data? consent-screen</html>' });
     }
     if (url.origin === IDENTITY && url.pathname === '/oidc/v1/oauth/client/callback') {
-      return redirect(`${PORTAL}/login?code=auth-code&state=de__en__VOLKSWAGEN_PASSENGER_CARS`);
+      return redirect(`${PORTAL}/login?code=auth-code&state=${pendingPortalState}`);
     }
 
     // --- Portal ------------------------------------------------------------
     if (url.origin === LEGACY_PORTAL) {
       throw new Error('the old portal host must not be requested any more');
     }
+    // Since December 2026 the portal starts the sign-in itself: it sets the
+    // cookie its callback checks, and hands over the authorization URL it
+    // built (its state, its nonce) through a redirect page.
+    if (url.origin === PORTAL && url.pathname === '/services/redirect/authentication') {
+      if (headers.get('referer') !== `${PORTAL}/de/en/login.html`) {
+        return reply(500, { body: '<html>AEM error</html>' });
+      }
+      if (url.searchParams.get('brand') !== 'VOLKSWAGEN_PASSENGER_CARS') return reply(400);
+      vw.portalStarts += 1;
+      const portalState = `portal-state-${vw.portalStarts}`;
+      const authorize = new URL('/oidc/v1/authorize', vw.signInHost);
+      authorize.search = new URLSearchParams({
+        client_id: CLIENT,
+        response_type: 'code',
+        scope: 'openid cars profile',
+        state: portalState,
+        redirect_uri: `${PORTAL}/login`,
+        prompt: 'login',
+        nonce: `nonce-${vw.portalStarts}`,
+      }).toString();
+      return redirect(
+        `/content/euda/de/en/redirect.html?redirect=${encodeURIComponent(authorize)}`,
+        [`portal-login=${portalState}; Path=/; Secure; HttpOnly`],
+      );
+    }
+    if (url.origin === PORTAL && url.pathname.endsWith('/redirect.html')) {
+      throw new Error('the redirect page only carries the URL: it need not be fetched');
+    }
     if (url.origin === PORTAL && url.pathname === '/login') {
       if (url.searchParams.get('code') !== 'auth-code') {
         return reply(400);
       }
-      return redirect('/services/callbacklogin?step=2', ['login-flow=1; Path=/']);
+      return redirect(
+        `/services/callbacklogin?state=${encodeURIComponent(url.searchParams.get('state'))}`,
+        ['login-flow=1; Path=/'],
+      );
     }
     if (url.origin === PORTAL && url.pathname === '/services/callbacklogin') {
+      // Like the real portal: a sign-in it did not start (no cookie of its
+      // own, or another state) comes back to the landing page without a
+      // session.
+      const started = cookies.match(/portal-login=([^;]+)/)?.[1];
+      if (!started || started !== url.searchParams.get('state')) {
+        return redirect('/de/en/user.html');
+      }
       vw.logins += 1;
       const session = `session-${vw.logins}`;
       vw.validSessions.add(session);

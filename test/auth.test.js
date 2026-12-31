@@ -9,8 +9,9 @@ import {
   marketingConsentCallback,
   parseForm,
   parseTemplateModel,
+  portalAuthorizeUrl,
 } from '../src/vw/auth.js';
-import { CookieJar } from '../src/vw/http.js';
+import { CookieJar, WebSession } from '../src/vw/http.js';
 import { createFakeVolkswagen } from './helpers/fakeVolkswagen.js';
 
 const credentials = { email: 'driver@example.com', password: 'secret-password' };
@@ -21,9 +22,60 @@ test('signs in to the portal and keeps its session cookie', async () => {
   const session = await login({ ...credentials, fetch: vw.fetch });
   assert.equal(vw.logins, 1);
   assert.equal(session.jar.value('access_token', PORTAL_API), 'session-1');
-  const authorize = vw.requests[0];
+  // The portal starts the sign-in, then its authorization is followed as is.
+  const [start, authorize] = vw.requests;
+  assert.equal(start.host, 'eu-data-act.vwgroup-datahub.com');
+  assert.match(start.path, /^\/services\/redirect\/authentication\?/);
+  assert.equal(authorize.host, 'identity.vwgroup.io');
   assert.match(authorize.path, /^\/oidc\/v1\/authorize\?/);
   assert.ok(authorize.path.includes(encodeURIComponent(CLIENT_ID)), 'the portal client');
+  assert.ok(authorize.path.includes('state=portal-state-1'), 'the state the portal built');
+});
+
+test('a sign-in the portal did not start comes back without a session', async () => {
+  // What the integration did before December 2026, and why it broke: the
+  // authorization built by hand, without the portal's cookie.
+  const vw = createFakeVolkswagen();
+  const direct = vw.fetch;
+  const skipPortalStart = async (url, init) =>
+    String(url).includes('/services/redirect/authentication')
+      ? new Response(null, {
+          status: 302,
+          headers: {
+            location: `/content/euda/de/en/redirect.html?redirect=${encodeURIComponent(
+              `https://identity.vwgroup.io/oidc/v1/authorize?client_id=${encodeURIComponent(CLIENT_ID)}&redirect_uri=${encodeURIComponent('https://eu-data-act.vwgroup-datahub.com/login')}&state=de__en__VOLKSWAGEN_PASSENGER_CARS`,
+            )}`,
+          },
+        })
+      : direct(url, init);
+  await assert.rejects(
+    login({ ...credentials, fetch: skipPortalStart }),
+    (err) => err instanceof VwAuthError && err.message === 'no portal session',
+  );
+});
+
+test('a portal that does not start the sign-in is reported', async () => {
+  const vw = createFakeVolkswagen();
+  const refuse = async (url, init) =>
+    String(url).includes('/services/redirect/authentication')
+      ? new Response('<html>AEM error</html>', { status: 500 })
+      : vw.fetch(url, init);
+  await assert.rejects(
+    login({ ...credentials, fetch: refuse }),
+    /did not start the sign-in \(HTTP 500\)/,
+  );
+});
+
+test('the password is never sent to a host the portal should not send it to', async () => {
+  const vw = createFakeVolkswagen({ signInHost: 'https://identity.example.com' });
+  await assert.rejects(login({ ...credentials, fetch: vw.fetch }), /unknown host/);
+  assert.ok(!vw.requests.some((r) => r.host === 'identity.example.com'));
+});
+
+test('the newer group identity provider is accepted as a sign-in host', async () => {
+  const vw = createFakeVolkswagen({ signInHost: 'https://group.identity.vwgroup.io' });
+  const url = await portalAuthorizeUrl(new WebSession({ fetch: vw.fetch }));
+  assert.equal(new URL(url).host, 'group.identity.vwgroup.io');
 });
 
 test('the retired app client is not used any more', async () => {
@@ -121,7 +173,7 @@ test('signs in on the new portal host, even when the landing passes by the old o
   const vw = createFakeVolkswagen({ legacyLanding: true });
   const session = await login({ ...credentials, fetch: vw.fetch });
   assert.equal(session.jar.value('access_token', PORTAL_API), 'session-1');
-  const authorize = new URL(`https://identity.vwgroup.io${vw.requests[0].path}`);
+  const authorize = new URL(`https://identity.vwgroup.io${vw.requests[1].path}`);
   assert.equal(
     authorize.searchParams.get('redirect_uri'),
     'https://eu-data-act.vwgroup-datahub.com/login',

@@ -63,9 +63,11 @@ User documentation: [English](docs/en.md) · [Français](docs/fr.md).
 1. **One-time portal setup** (by the user, in a browser, see
    [docs](docs/en.md)): link the car and enable a continuous data request,
    every 15 minutes.
-2. **Sign-in** ([`src/vw/auth.js`](src/vw/auth.js)): the OpenID authorization
-   of the portal's own client on `identity.vwgroup.io` serves the email form,
-   then the password page; the redirects lead back to the portal, whose
+2. **Sign-in** ([`src/vw/auth.js`](src/vw/auth.js)): the portal starts it
+   (`/services/redirect/authentication`), sets the cookies its callback checks
+   and hands over its OpenID authorization URL, checked to lead to a Volkswagen
+   identity provider. That authorization serves the email form, then the
+   password page; the redirects lead back to the portal, whose
    callback sets the session cookies (`access_token`). The flow stops before
    the portal's landing page, and skips the optional marketing consent through
    its own callback. Every redirect is followed by hand with a cookie jar,

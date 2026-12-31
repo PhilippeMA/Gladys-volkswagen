@@ -10,6 +10,14 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+### Fixed
+
+- No data since late December ("Could not list the Volkswagen vehicles: no
+  portal session"): the EU Data Act portal now requires the sign-in to start
+  on the portal itself, which sets the cookies its callback checks. The
+  integration starts it there, and follows the authorization URL the portal
+  hands over once checked to lead to a Volkswagen identity provider.
+
 ## [1.3.0] - 2026-11-19
 
 ### Fixed
