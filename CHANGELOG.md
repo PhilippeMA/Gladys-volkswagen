@@ -10,6 +10,8 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-31
+
 ### Fixed
 
 - "Volkswagen moved this account to its new sign-in page, not supported yet":
@@ -117,7 +119,8 @@ the notes of the version's GitHub Release.
 - A failed sign-in, a missing portal setup or an unreachable Volkswagen shows
   in the Configuration screen; saving the configuration again retries.
 
-[Unreleased]: https://github.com/PhilippeMA/Gladys-volkswagen/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/PhilippeMA/Gladys-volkswagen/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/PhilippeMA/Gladys-volkswagen/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/PhilippeMA/Gladys-volkswagen/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/PhilippeMA/Gladys-volkswagen/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/PhilippeMA/Gladys-volkswagen/compare/v1.2.1...v1.2.2
